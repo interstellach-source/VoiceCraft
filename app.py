@@ -1,10 +1,10 @@
-
 import streamlit as st
 import requests
 import os
 import json
+import subprocess
+import tempfile
 from io import BytesIO
-from pydub import AudioSegment
 
 st.set_page_config(
     page_title="VoiceCraft",
@@ -28,6 +28,11 @@ text = st.text_area(
 )
 
 # UPLOAD SUARA
+
+# =====================================
+# UPLOAD DAN POTONG AUDIO
+# =====================================
+
 st.subheader("🎤 Referensi Suara")
 
 reference = st.file_uploader(
@@ -39,51 +44,101 @@ trimmed_reference_bytes = None
 
 if reference is not None:
     try:
-        extension = os.path.splitext(reference.name)[1].lower()
-        original_audio = AudioSegment.from_file(
-            BytesIO(reference.getvalue()),
-            format=extension.replace(".", "")
-        )
+        with tempfile.NamedTemporaryFile(
+            delete=False,
+            suffix=os.path.splitext(reference.name)[1]
+        ) as source:
+            source.write(reference.getvalue())
+            source_path = source.name
 
-        duration = len(original_audio) / 1000
-
-        st.success(f"Audio dimuat: {duration:.1f} detik")
-        st.audio(reference.getvalue())
-
-        st.subheader("✂️ Potong Audio")
-
-        if duration > 0:
-            start_time, end_time = st.slider(
-                "Pilih bagian audio",
-                min_value=0.0,
-                max_value=float(round(duration, 1)),
-                value=(0.0, float(round(duration, 1))),
-                step=0.1,
-                format="%.1f detik"
+        try:
+            duration_result = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    source_path
+                ],
+                capture_output=True,
+                text=True,
+                check=True
             )
 
-            if end_time > start_time:
-                trimmed_audio = original_audio[
-                    int(start_time * 1000):
-                    int(end_time * 1000)
-                ]
+            duration = float(duration_result.stdout.strip())
 
-                buffer = BytesIO()
-                trimmed_audio.export(buffer, format="wav")
-                trimmed_reference_bytes = buffer.getvalue()
+            st.success(
+                f"Audio dimuat: {duration:.1f} detik"
+            )
 
-                st.caption(
-                    f"Durasi potongan: "
-                    f"{len(trimmed_audio) / 1000:.1f} detik"
+            st.audio(reference.getvalue())
+
+            st.subheader("✂️ Potong Audio")
+
+            if duration > 0.1:
+                start_time, end_time = st.slider(
+                    "Pilih bagian audio",
+                    min_value=0.0,
+                    max_value=float(duration),
+                    value=(0.0, float(duration)),
+                    step=0.1,
+                    format="%.1f detik"
                 )
 
-                st.markdown("**Preview hasil potongan:**")
-                st.audio(trimmed_reference_bytes, format="audio/wav")
-            else:
-                st.warning("Pilih rentang audio yang valid.")
+                if end_time > start_time:
+                    with tempfile.NamedTemporaryFile(
+                        delete=False,
+                        suffix=".wav"
+                    ) as output:
+                        output_path = output.name
+
+                    try:
+                        subprocess.run(
+                            [
+                                "ffmpeg",
+                                "-y",
+                                "-ss", str(start_time),
+                                "-i", source_path,
+                                "-t", str(end_time - start_time),
+                                "-vn",
+                                "-acodec", "pcm_s16le",
+                                "-ar", "44100",
+                                "-ac", "1",
+                                output_path
+                            ],
+                            capture_output=True,
+                            check=True
+                        )
+
+                        with open(output_path, "rb") as audio:
+                            trimmed_reference_bytes = audio.read()
+
+                        st.caption(
+                            f"Durasi potongan: "
+                            f"{end_time - start_time:.1f} detik"
+                        )
+
+                        st.markdown("**Preview hasil potongan:**")
+
+                        st.audio(
+                            trimmed_reference_bytes,
+                            format="audio/wav"
+                        )
+
+                    finally:
+                        if os.path.exists(output_path):
+                            os.remove(output_path)
+
+                else:
+                    st.warning("Pilih rentang audio yang valid.")
+
+        finally:
+            if os.path.exists(source_path):
+                os.remove(source_path)
 
     except Exception as e:
-        st.error(f"Gagal membaca audio: {e}")
+        st.error(f"Gagal memproses audio: {e}")
+
 
 # TRANSKRIP
 st.subheader("📄 Transkrip Referensi")
