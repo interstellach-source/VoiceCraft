@@ -2,6 +2,7 @@
 import streamlit as st
 import asyncio
 import edge_tts
+import re
 
 st.set_page_config(
     page_title="VoiceCraft",
@@ -9,47 +10,40 @@ st.set_page_config(
 )
 
 st.title("🎙️ VoiceCraft")
-st.subheader("Natural Voice Generator")
-st.write("Buat narasi suara secara gratis.")
+st.subheader("Natural Horror Voice Generator")
 
 text = st.text_area(
     "Masukkan teks narasi:",
-    height=180,
-    placeholder="Tulis narasi kamu di sini..."
+    height=200,
+    placeholder="Masukkan cerita horor kamu..."
 )
 
 voice = st.selectbox(
-    "Pilih karakter suara:",
-    [
-        "id-ID-ArdiNeural",
-        "id-ID-GadisNeural"
-    ],
-    format_func=lambda x: (
-        "Ardi — Pria Indonesia" if "Ardi" in x
-        else "Gadis — Wanita Indonesia"
-    )
+    "Karakter suara",
+    ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
+    index=0
 )
 
-rate = st.slider(
-    "Kecepatan bicara",
-    min_value=-20,
-    max_value=20,
-    value=-5
+style = st.selectbox(
+    "Gaya narasi",
+    ["Horor Misterius", "Narasi Normal"]
 )
 
-pitch = st.slider(
-    "Tinggi rendah suara",
-    min_value=-10,
-    max_value=10,
-    value=-2
-)
+def prepare_text(text):
+    if style == "Horor Misterius":
+        text = re.sub(r"\.\.\.", "... <break/>", text)
+        text = text.replace(".", ". <break/>")
+        text = text.replace("?", "? <break/>")
+        text = text.replace("!", "! <break/>")
 
-async def generate_audio(text, voice, rate, pitch):
+    return text
+
+async def generate_audio(text, voice):
     communicate = edge_tts.Communicate(
         text,
         voice,
-        rate=f"{rate:+d}%",
-        pitch=f"{pitch:+d}Hz"
+        rate="-10%",
+        pitch="-4Hz"
     )
 
     audio_data = b""
@@ -62,26 +56,25 @@ async def generate_audio(text, voice, rate, pitch):
 
 if st.button("🎧 Generate Voice"):
     if not text.strip():
-        st.warning("Masukkan teks narasi terlebih dahulu.")
+        st.warning("Masukkan teks terlebih dahulu.")
     else:
         try:
-            with st.spinner("Sedang membuat suara..."):
+            processed_text = prepare_text(text)
+
+            with st.spinner("Membangun suasana horor..."):
                 audio = asyncio.run(
-                    generate_audio(text, voice, rate, pitch)
+                    generate_audio(processed_text, voice)
                 )
 
-            if audio:
-                st.success("Suara berhasil dibuat!")
-                st.audio(audio, format="audio/mp3")
+            st.success("Narasi berhasil dibuat!")
+            st.audio(audio, format="audio/mp3")
 
-                st.download_button(
-                    "⬇️ Download MP3",
-                    data=audio,
-                    file_name="voicecraft.mp3",
-                    mime="audio/mpeg"
-                )
-            else:
-                st.error("Audio tidak berhasil dibuat.")
+            st.download_button(
+                "⬇️ Download MP3",
+                audio,
+                file_name="voicecraft_horror.mp3",
+                mime="audio/mpeg"
+            )
 
         except Exception as e:
             st.error(f"Terjadi kesalahan: {e}")
