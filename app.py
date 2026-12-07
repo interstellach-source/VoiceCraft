@@ -1,10 +1,17 @@
+
 import streamlit as st
 import requests
 import os
 import json
 import subprocess
 import tempfile
-from io import BytesIO
+
+from gradio_client import Client, handle_file
+
+
+# =====================================
+# CONFIGURATION
+# =====================================
 
 st.set_page_config(
     page_title="VoiceCraft",
@@ -13,12 +20,22 @@ st.set_page_config(
 )
 
 API_URL = "https://openbmb-voxcpm-demo.hf.space"
+WHISPER_SPACE = "abidlabs/whisper"
+
+
+# =====================================
+# HEADER
+# =====================================
 
 st.title("🎙️ VoiceCraft")
 st.caption("AI Natural Horror Voice Generator")
 st.divider()
 
-# TEKS NARASI
+
+# =====================================
+# NARRATION TEXT
+# =====================================
+
 st.subheader("📝 Teks Narasi")
 
 text = st.text_area(
@@ -27,10 +44,9 @@ text = st.text_area(
     placeholder="Malam itu, tidak ada seorang pun yang menyadari..."
 )
 
-# UPLOAD SUARA
 
 # =====================================
-# UPLOAD DAN POTONG AUDIO
+# AUDIO UPLOAD
 # =====================================
 
 st.subheader("🎤 Referensi Suara")
@@ -43,11 +59,13 @@ reference = st.file_uploader(
 trimmed_reference_bytes = None
 
 if reference is not None:
+
     try:
         with tempfile.NamedTemporaryFile(
             delete=False,
             suffix=os.path.splitext(reference.name)[1]
         ) as source:
+
             source.write(reference.getvalue())
             source_path = source.name
 
@@ -68,7 +86,7 @@ if reference is not None:
             duration = float(duration_result.stdout.strip())
 
             st.success(
-                f"Audio dimuat: {duration:.1f} detik"
+                f"Audio berhasil dimuat: {duration:.1f} detik"
             )
 
             st.audio(reference.getvalue())
@@ -76,20 +94,23 @@ if reference is not None:
             st.subheader("✂️ Potong Audio")
 
             if duration > 0.1:
+
                 start_time, end_time = st.slider(
-                    "Pilih bagian audio",
+                    "Pilih bagian audio yang ingin digunakan",
                     min_value=0.0,
-                    max_value=float(duration),
-                    value=(0.0, float(duration)),
+                    max_value=float(round(duration, 1)),
+                    value=(0.0, float(round(duration, 1))),
                     step=0.1,
                     format="%.1f detik"
                 )
 
                 if end_time > start_time:
+
                     with tempfile.NamedTemporaryFile(
                         delete=False,
                         suffix=".wav"
                     ) as output:
+
                         output_path = output.name
 
                     try:
@@ -140,15 +161,83 @@ if reference is not None:
         st.error(f"Gagal memproses audio: {e}")
 
 
-# TRANSKRIP
+# =====================================
+# AUTOMATIC TRANSCRIPTION
+# =====================================
+
 st.subheader("📄 Transkrip Referensi")
 
+if st.button(
+    "✨ TRANSKRIP OTOMATIS",
+    use_container_width=True
+):
+
+    if trimmed_reference_bytes is None:
+
+        st.warning("Upload dan pilih potongan audio terlebih dahulu.")
+
+    else:
+
+        whisper_path = None
+
+        try:
+            with tempfile.NamedTemporaryFile(
+                delete=False,
+                suffix=".wav"
+            ) as temp:
+
+                temp.write(trimmed_reference_bytes)
+                whisper_path = temp.name
+
+            with st.spinner(
+                "Whisper sedang mengenali ucapan Bahasa Indonesia..."
+            ):
+
+                whisper = Client(WHISPER_SPACE)
+
+                result = whisper.predict(
+                    handle_file(whisper_path),
+                    api_name="/predict"
+                )
+
+            if isinstance(result, (tuple, list)):
+                result = result[0]
+
+            if isinstance(result, dict):
+                result = (
+                    result.get("text")
+                    or result.get("transcription")
+                    or str(result)
+                )
+
+            if not isinstance(result, str) or not result.strip():
+                raise RuntimeError(
+                    "Whisper tidak menghasilkan transkrip teks."
+                )
+
+            st.session_state["reference_transcript"] = result.strip()
+
+            st.success("Transkrip berhasil dibuat!")
+
+        except Exception as e:
+            st.error(f"Gagal membuat transkrip: {e}")
+
+        finally:
+            if whisper_path and os.path.exists(whisper_path):
+                os.remove(whisper_path)
+
+
 prompt_text = st.text_area(
-    "Tuliskan ucapan dalam rekaman",
-    placeholder="Tuliskan persis kata-kata yang diucapkan..."
+    "Hasil transkrip (boleh diedit)",
+    key="reference_transcript",
+    placeholder="Transkrip otomatis akan muncul di sini..."
 )
 
-# GAYA SUARA
+
+# =====================================
+# NARRATION STYLE
+# =====================================
+
 st.subheader("🎭 Gaya Narasi")
 
 instruction = st.selectbox(
@@ -162,11 +251,28 @@ instruction = st.selectbox(
     ]
 )
 
-normalize = st.checkbox("Normalisasi angka dan tanggal", value=False)
-denoise = st.checkbox("Kurangi noise rekaman", value=False)
+
+# =====================================
+# SETTINGS
+# =====================================
+
+st.subheader("⚙️ Pengaturan")
+
+normalize = st.checkbox(
+    "Normalisasi angka dan tanggal",
+    value=False
+)
+
+denoise = st.checkbox(
+    "Kurangi noise rekaman",
+    value=False
+)
 
 
-# FUNGSI GENERATE
+# =====================================
+# VOXCPM2 GENERATION
+# =====================================
+
 def generate_voice(
     text,
     instruction,
@@ -175,6 +281,7 @@ def generate_voice(
     normalize,
     denoise
 ):
+
     upload_response = requests.post(
         f"{API_URL}/gradio_api/upload",
         files={
@@ -186,6 +293,7 @@ def generate_voice(
         },
         timeout=120
     )
+
     upload_response.raise_for_status()
 
     uploaded_files = upload_response.json()
@@ -216,6 +324,7 @@ def generate_voice(
         json=payload,
         timeout=120
     )
+
     response.raise_for_status()
 
     event_id = response.json().get("event_id")
@@ -228,13 +337,17 @@ def generate_voice(
         stream=True,
         timeout=(30, 300)
     )
+
     result_response.raise_for_status()
 
     event_type = None
     result_data = None
 
     try:
-        for line in result_response.iter_lines(decode_unicode=True):
+        for line in result_response.iter_lines(
+            decode_unicode=True
+        ):
+
             if not line:
                 continue
 
@@ -242,6 +355,7 @@ def generate_voice(
                 event_type = line[6:].strip()
 
             elif line.startswith("data:"):
+
                 data = line[5:].strip()
 
                 if event_type == "complete":
@@ -250,6 +364,7 @@ def generate_voice(
 
                 if event_type == "error":
                     raise RuntimeError(data)
+
     finally:
         result_response.close()
 
@@ -259,6 +374,7 @@ def generate_voice(
     audio_info = result_data[0]
 
     if isinstance(audio_info, dict):
+
         audio_url = audio_info.get("url")
 
         if not audio_url and audio_info.get("path"):
@@ -266,6 +382,7 @@ def generate_voice(
                 f"{API_URL}/gradio_api/file="
                 f"{audio_info['path']}"
             )
+
     else:
         audio_url = None
 
@@ -275,36 +392,48 @@ def generate_voice(
     if audio_url.startswith("/"):
         audio_url = API_URL + audio_url
 
-    audio_response = requests.get(audio_url, timeout=180)
+    audio_response = requests.get(
+        audio_url,
+        timeout=180
+    )
+
     audio_response.raise_for_status()
 
     content_type = audio_response.headers.get(
-        "Content-Type", "audio/wav"
+        "Content-Type",
+        "audio/wav"
     )
 
     return audio_response.content, content_type
 
 
-# TOMBOL GENERATE
+# =====================================
+# GENERATE BUTTON
+# =====================================
+
 st.divider()
 
-if st.button("🎧 GENERATE VOICE", use_container_width=True):
+if st.button(
+    "🎧 GENERATE VOICE",
+    use_container_width=True
+):
 
     if not text.strip():
         st.warning("Masukkan teks narasi.")
 
-    elif reference is None:
-        st.warning("Upload rekaman suara.")
-
     elif trimmed_reference_bytes is None:
-        st.warning("Pilih bagian audio yang ingin digunakan.")
+        st.warning("Upload dan potong audio referensi.")
 
     elif not prompt_text.strip():
-        st.warning("Masukkan transkrip referensi.")
+        st.warning("Buat atau isi transkrip referensi.")
 
     else:
+
         try:
-            with st.spinner("VoiceCraft sedang membuat suara..."):
+            with st.spinner(
+                "VoiceCraft sedang membuat suara..."
+            ):
+
                 audio_bytes, content_type = generate_voice(
                     text,
                     instruction,
@@ -315,8 +444,13 @@ if st.button("🎧 GENERATE VOICE", use_container_width=True):
                 )
 
             st.success("Audio berhasil dibuat!")
+
             st.subheader("🎵 Hasil VoiceCraft")
-            st.audio(audio_bytes, format=content_type)
+
+            st.audio(
+                audio_bytes,
+                format=content_type
+            )
 
             extension = (
                 "mp3" if "mpeg" in content_type else "wav"
@@ -333,5 +467,12 @@ if st.button("🎧 GENERATE VOICE", use_container_width=True):
         except Exception as e:
             st.error(f"Gagal membuat suara: {e}")
 
+
+# =====================================
+# FOOTER
+# =====================================
+
 st.divider()
+
 st.caption("🎙️ VoiceCraft | Powered by VoxCPM2")
+st.caption("Automatic transcription powered by Whisper")
