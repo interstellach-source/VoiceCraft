@@ -1,80 +1,121 @@
 
 import streamlit as st
-import asyncio
 import edge_tts
-import re
+import asyncio
 
 st.set_page_config(
     page_title="VoiceCraft",
-    page_icon="🎙️"
+    page_icon="🎙️",
+    layout="centered"
 )
 
 st.title("🎙️ VoiceCraft")
-st.subheader("Natural Horror Voice Generator")
+st.caption("AI Natural Horror Voice Generator")
+
+st.markdown("---")
+
+st.subheader("📝 Teks Narasi")
 
 text = st.text_area(
-    "Masukkan teks narasi:",
-    height=200,
-    placeholder="Masukkan cerita horor kamu..."
+    "Masukkan cerita kamu",
+    height=220,
+    placeholder="Malam itu, tidak ada seorang pun yang menyadari..."
 )
 
+st.subheader("🎭 Karakter Suara")
+
 voice = st.selectbox(
-    "Karakter suara",
-    ["id-ID-ArdiNeural", "id-ID-GadisNeural"],
-    index=0
+    "Pilih suara",
+    [
+        "id-ID-ArdiNeural",
+        "id-ID-GadisNeural"
+    ],
+    format_func=lambda x: (
+        "Ardi - Pria Indonesia" if "Ardi" in x
+        else "Gadis - Wanita Indonesia"
+    )
 )
 
 style = st.selectbox(
-    "Gaya narasi",
-    ["Horor Misterius", "Narasi Normal"]
+    "Gaya pembawaan",
+    [
+        "Horor Misterius",
+        "Horor Intens",
+        "Storytelling Sinematik",
+        "Natural"
+    ]
 )
 
-def prepare_text(text):
-    if style == "Horor Misterius":
-        text = re.sub(r"\.\.\.", "... <break/>", text)
-        text = text.replace(".", ". <break/>")
-        text = text.replace("?", "? <break/>")
-        text = text.replace("!", "! <break/>")
+presets = {
+    "Horor Misterius": (-12, -3),
+    "Horor Intens": (-8, -2),
+    "Storytelling Sinematik": (-7, -1),
+    "Natural": (0, 0)
+}
 
-    return text
+default_rate, default_pitch = presets[style]
 
-async def generate_audio(text, voice):
+st.subheader("🎚️ Pengaturan Suara")
+
+rate = st.slider(
+    "Kecepatan bicara",
+    -25, 10, default_rate
+)
+
+pitch = st.slider(
+    "Tinggi rendah suara",
+    -10, 10, default_pitch
+)
+
+volume = st.slider(
+    "Volume",
+    -20, 20, 0
+)
+
+async def generate_voice():
     communicate = edge_tts.Communicate(
-        text,
-        voice,
-        rate="-10%",
-        pitch="-4Hz"
+        text=text,
+        voice=voice,
+        rate=f"{rate:+d}%",
+        pitch=f"{pitch:+d}Hz",
+        volume=f"{volume:+d}%"
     )
 
-    audio_data = b""
+    audio = bytearray()
 
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
-            audio_data += chunk["data"]
+            audio.extend(chunk["data"])
 
-    return audio_data
+    return bytes(audio)
 
-if st.button("🎧 Generate Voice"):
+st.markdown("---")
+
+if st.button("🎧 GENERATE VOICE", use_container_width=True):
+
     if not text.strip():
-        st.warning("Masukkan teks terlebih dahulu.")
+        st.warning("Masukkan teks narasi terlebih dahulu.")
+
     else:
         try:
-            processed_text = prepare_text(text)
+            with st.spinner("Sedang membuat narasi..."):
+                audio = asyncio.run(generate_voice())
 
-            with st.spinner("Membangun suasana horor..."):
-                audio = asyncio.run(
-                    generate_audio(processed_text, voice)
+            if audio:
+                st.success("Narasi berhasil dibuat!")
+
+                st.audio(audio, format="audio/mp3")
+
+                st.download_button(
+                    "⬇️ DOWNLOAD MP3",
+                    data=audio,
+                    file_name="VoiceCraft_Horror.mp3",
+                    mime="audio/mpeg",
+                    use_container_width=True
                 )
 
-            st.success("Narasi berhasil dibuat!")
-            st.audio(audio, format="audio/mp3")
-
-            st.download_button(
-                "⬇️ Download MP3",
-                audio,
-                file_name="voicecraft_horror.mp3",
-                mime="audio/mpeg"
-            )
-
         except Exception as e:
-            st.error(f"Terjadi kesalahan: {e}")
+            st.error(f"Gagal membuat suara: {e}")
+
+st.markdown("---")
+st.caption("VoiceCraft | Natural Voice Generator")
