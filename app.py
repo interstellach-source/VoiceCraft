@@ -1,7 +1,12 @@
 
+import json
+import os
+import requests
 import streamlit as st
-import edge_tts
-import asyncio
+
+# =====================================
+# VOICECRAFT - VOXCPM2
+# =====================================
 
 st.set_page_config(
     page_title="VoiceCraft",
@@ -9,113 +14,226 @@ st.set_page_config(
     layout="centered"
 )
 
+API_URL = "https://openbmb-voxcpm-demo.hf.space"
+
 st.title("🎙️ VoiceCraft")
 st.caption("AI Natural Horror Voice Generator")
 
-st.markdown("---")
+st.divider()
 
 st.subheader("📝 Teks Narasi")
 
 text = st.text_area(
-    "Masukkan cerita kamu",
-    height=220,
+    "Masukkan cerita yang ingin dibacakan",
+    height=200,
     placeholder="Malam itu, tidak ada seorang pun yang menyadari..."
 )
 
-st.subheader("🎭 Karakter Suara")
+st.subheader("🎤 Referensi Suara")
 
-voice = st.selectbox(
-    "Pilih suara",
-    [
-        "id-ID-ArdiNeural",
-        "id-ID-GadisNeural"
-    ],
-    format_func=lambda x: (
-        "Ardi - Pria Indonesia" if "Ardi" in x
-        else "Gadis - Wanita Indonesia"
-    )
+reference = st.file_uploader(
+    "Upload rekaman suaramu sendiri",
+    type=["wav", "mp3", "m4a"]
 )
 
-style = st.selectbox(
-    "Gaya pembawaan",
+prompt_text = st.text_area(
+    "Transkrip rekaman referensi",
+    placeholder="Tuliskan kata-kata yang benar-benar diucapkan dalam rekaman."
+)
+
+st.caption(
+    "Gunakan rekaman suara yang jelas. Transkrip harus sesuai dengan audio."
+)
+
+st.subheader("🎭 Gaya Narasi")
+
+instruction = st.selectbox(
+    "Pilih karakter pembawaan suara",
     [
-        "Horor Misterius",
-        "Horor Intens",
-        "Storytelling Sinematik",
-        "Natural"
+        "Natural storytelling, warm and conversational",
+        "Mysterious horror storytelling, calm and suspenseful",
+        "Intense horror narration, emotional and dramatic",
+        "Soft, realistic and expressive narration",
+        "Dark documentary narration, deep and serious"
     ]
 )
 
-presets = {
-    "Horor Misterius": (-12, -3),
-    "Horor Intens": (-8, -2),
-    "Storytelling Sinematik": (-7, -1),
-    "Natural": (0, 0)
-}
+st.divider()
 
-default_rate, default_pitch = presets[style]
-
-st.subheader("🎚️ Pengaturan Suara")
-
-rate = st.slider(
-    "Kecepatan bicara",
-    -25, 10, default_rate
+normalize = st.checkbox(
+    "Normalisasi angka dan tanggal",
+    value=False
 )
 
-pitch = st.slider(
-    "Tinggi rendah suara",
-    -10, 10, default_pitch
+denoise = st.checkbox(
+    "Kurangi noise pada rekaman referensi",
+    value=False
 )
 
-volume = st.slider(
-    "Volume",
-    -20, 20, 0
-)
 
-async def generate_voice():
-    communicate = edge_tts.Communicate(
-        text=text,
-        voice=voice,
-        rate=f"{rate:+d}%",
-        pitch=f"{pitch:+d}Hz",
-        volume=f"{volume:+d}%"
+def generate_voice(text, instruction, reference, prompt_text,
+                   normalize, denoise):
+
+    # 1. Upload audio referensi
+    upload_response = requests.post(
+        f"{API_URL}/gradio_api/upload",
+        files={
+            "files": (
+                reference.name,
+                reference.getvalue(),
+                reference.type or "application/octet-stream"
+            )
+        },
+        timeout=120
     )
 
-    audio = bytearray()
+    upload_response.raise_for_status()
 
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            audio.extend(chunk["data"])
+    uploaded_files = upload_response.json()
 
-    return bytes(audio)
+    if not uploaded_files:
+        raise RuntimeError("Audio referensi gagal diunggah.")
 
-st.markdown("---")
+    reference_path = uploaded_files[0]
+
+    # 2. Kirim permintaan generate
+    payload = {
+        "data": [
+            text,
+            instruction,
+            {
+                "path": reference_path,
+                "meta": {"_type": "gradio.FileData"}
+            },
+            True,
+            prompt_text,
+            2.0,
+            normalize,
+            denoise
+        ]
+    }
+
+    generate_response = requests.post(
+        f"{API_URL}/gradio_api/call/generate",
+        json=payload,
+        timeout=120
+    )
+
+    generate_response.raise_for_status()
+
+    event_id = generate_response.json().get("event_id")
+
+    if not event_id:
+        raise RuntimeError("Server tidak memberikan ID proses.")
+
+    # 3. Tunggu hasil generasi
+    result_response = requests.get(
+        f"{API_URL}/gradio_api/call/generate/{event_id}",
+        stream=True,
+        timeout=(30, 300)
+    )
+
+    result_response.raise_for_status()
+
+    event_type = None
+    result_data = None
+
+    for line in result_response.iter_lines(decode_unicode=True):
+
+        if not line:
+            continue
+
+        if line.startswith("event:"):
+            event_type = line[6:].strip()
+
+        elif line.startswith("data:"):
+            data_text = line[5:].strip()
+
+            if event_type == "complete":
+                result_data = json.loads(data_text)
+                break
+
+            elif event_type == "error":
+                raise RuntimeError(
+                    f"Server VoxCPM2: {data_text}"
+                )
+
+    result_response.close()
+
+    if not result_data:
+        raise RuntimeError("Server tidak mengirim hasil audio.")
+
+    # 4. Ambil URL hasil audio
+    audio_info = result_data[0]
+
+    if isinstance(audio_info, dict):
+        audio_url = audio_info.get("url")
+    else:
+        audio_url = None
+
+    if not audio_url:
+        raise RuntimeError("URL hasil audio tidak ditemukan.")
+
+    # 5. Download audio
+    audio_response = requests.get(
+        audio_url,
+        timeout=180
+    )
+
+    audio_response.raise_for_status()
+
+    return audio_response.content
+
 
 if st.button("🎧 GENERATE VOICE", use_container_width=True):
 
     if not text.strip():
         st.warning("Masukkan teks narasi terlebih dahulu.")
 
+    elif reference is None:
+        st.warning("Upload rekaman suaramu terlebih dahulu.")
+
+    elif not prompt_text.strip():
+        st.warning("Masukkan transkrip rekaman referensi.")
+
     else:
         try:
-            with st.spinner("Sedang membuat narasi..."):
-                audio = asyncio.run(generate_voice())
+            with st.spinner(
+                "VoiceCraft sedang membuat suara... "
+                "Mohon tunggu."
+            ):
 
-            if audio:
-                st.success("Narasi berhasil dibuat!")
-
-                st.audio(audio, format="audio/mp3")
-
-                st.download_button(
-                    "⬇️ DOWNLOAD MP3",
-                    data=audio,
-                    file_name="VoiceCraft_Horror.mp3",
-                    mime="audio/mpeg",
-                    use_container_width=True
+                audio_bytes = generate_voice(
+                    text,
+                    instruction,
+                    reference,
+                    prompt_text,
+                    normalize,
+                    denoise
                 )
 
-        except Exception as e:
-            st.error(f"Gagal membuat suara: {e}")
+            st.success("Audio berhasil dibuat!")
 
-st.markdown("---")
-st.caption("VoiceCraft | Natural Voice Generator")
+            st.audio(
+                audio_bytes,
+                format="audio/mpeg"
+            )
+
+            st.download_button(
+                label="⬇️ DOWNLOAD AUDIO",
+                data=audio_bytes,
+                file_name="VoiceCraft.mp3",
+                mime="audio/mpeg",
+                use_container_width=True
+            )
+
+        except Exception as error:
+            st.error(f"Gagal membuat suara: {error}")
+
+st.divider()
+
+st.caption("VoiceCraft | Powered by VoxCPM2")
+st.caption(
+    "Menggunakan layanan demo VoxCPM2 publik. "
+    "Ketersediaan dan kecepatan server dapat berubah."
+)
